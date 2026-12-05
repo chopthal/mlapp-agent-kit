@@ -56,11 +56,25 @@ def add_probe(work: Path) -> str:
     return target
 
 
+def dirty(app: Path, assets: Path, matlab: str) -> str:
+    """clean | star:order | star:other | star:nodetail | unknown"""
+    rc, o = run(SC / "mlapp_dirty_check.py", app, "--matlab", matlab, "--assets-dir", assets)
+    if rc == 0:
+        return "clean"
+    if rc != 1:
+        return "unknown"
+    if "CAUSE: only the ORDER" in o:
+        return "star:order"
+    return "star:nodetail" if "no detail" in o else "star:other"
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("src", type=Path)
     ap.add_argument("scratch", type=Path)
     ap.add_argument("--matlab", required=True)
+    ap.add_argument("--dirty", action="store_true",
+                    help="also run mlapp_dirty_check.py (App Designer `*`) before and after the edit")
     args = ap.parse_args()
     rows = []
     for k, app in enumerate(sorted(args.src.glob("*.mlapp")), 1):
@@ -68,6 +82,8 @@ def main():
         out = args.scratch / f"out{k:03d}" / app.name
         out.parent.mkdir(parents=True, exist_ok=True)
         row = {"id": f"app{k:03d}"}
+        if args.dirty:
+            row["star_before"] = dirty(app, app.parent, args.matlab)
         rc, o = run(SC / "mlapp_unpack.py", app, work, "--force")
         row["release"] = L.saved_release(L.read_mlapp(app)) or "?"
         row["target"] = add_probe(work)
@@ -86,10 +102,14 @@ def main():
         rc, o = run(SC / "mlapp_matlab_check.py", out, "--matlab", args.matlab, "--assets-dir", app.parent)
         row["notes"] = o.count("NOTE (harmless")
         row["load"] = "PASS" if rc == 0 else "FAIL"
+        if args.dirty:
+            row["star_after"] = dirty(out, app.parent, args.matlab)
+            row["new_star"] = "yes" if row["star_before"] == "clean" and row["star_after"] != "clean" else "no"
         rows.append(row)
         print(row, flush=True)
     print("SUMMARY")
-    for key in ("release", "target", "sync", "pack", "check", "probe_in_both", "load"):
+    for key in ("release", "target", "sync", "pack", "check", "probe_in_both", "load",
+                "star_before", "star_after", "new_star"):
         print(f"  {key}: {dict(Counter(r.get(key, '-') for r in rows))}")
 
 

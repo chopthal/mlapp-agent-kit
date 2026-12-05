@@ -425,6 +425,37 @@ def generated_parts(lines: list, fn_names) -> list:
     return parts
 
 
+def same_lines_reordered(old: list, new: list) -> bool:
+    """True if a block keeps its first/last line and only the order of the lines between changed."""
+    o = [l.rstrip() for l in old]
+    n = [l.rstrip() for l in new]
+    return (len(o) == len(n) >= 2 and o[0] == n[0] and o[-1] == n[-1] and o != n
+            and sorted(o[1:-1]) == sorted(n[1:-1]))
+
+
+def reorder_component_properties(code: str, wanted: list) -> tuple:
+    """Reorder the component-handle declarations in `code` to follow `wanted`
+    (declaration lines as App Designer regenerates them; whitespace is ignored when
+    matching). Returns (new_code, moved). Raises ValueError if the sets differ."""
+    lines = code.split("\n")
+    props = [b for b in class_blocks(lines) if b[2] == "properties"]
+    if not props:
+        raise ValueError("no properties block found")
+    s, e, _ = props[0]
+    body = lines[s + 1:e]
+    key = lambda l: " ".join(l.split())  # noqa: E731
+    decl = [l for l in body if l.strip() and not l.strip().startswith("%")]
+    if len(decl) != len(body):
+        raise ValueError("the component properties block has comments or blank lines; reorder by hand")
+    want = [key(w) for w in wanted if w.strip()]
+    if sorted(key(l) for l in decl) != sorted(want):
+        raise ValueError("regenerated declarations are not a reordering of the file's declarations")
+    by_key = {key(l): l for l in decl}
+    new_body = [by_key[k] for k in want]
+    moved = sum(a != b for a, b in zip(body, new_body))
+    return "\n".join(lines[:s + 1] + new_body + lines[e:]), moved
+
+
 def first_code_line(lines) -> str:
     """First non-blank line, stripped. A body must not START with a function line
     (nested functions further down are legal MATLAB)."""
@@ -467,20 +498,30 @@ class Finding:
 
 
 def classify(doc_lines, model_lines) -> str:
-    """'same' | 'whitespace' (only blank lines / trailing spaces differ) | 'code'."""
+    """'same' | 'whitespace' | 'trailing' | 'code'.
+
+    App Designer (R2022a) compares the two copies after removing comments, blank
+    lines and indentation, but NOT trailing spaces (measured with the hash probe of
+    mlapp_dirty_check). So: blank-line/indentation-only differences are harmless
+    ('whitespace'); trailing-space differences show `*` ('trailing')."""
     if list(doc_lines or []) == list(model_lines or []):
         return "same"
-    def squeeze(x):
-        return [l.rstrip() for l in (x or []) if l.strip()]
-    return "whitespace" if squeeze(doc_lines) == squeeze(model_lines) else "code"
+    def squeeze(x, tail):
+        return [(l.strip() if tail else l.lstrip()) for l in (x or []) if l.strip()]
+    if squeeze(doc_lines, False) == squeeze(model_lines, False):
+        return "whitespace"
+    return "trailing" if squeeze(doc_lines, True) == squeeze(model_lines, True) else "code"
 
 
 def _add(findings, where, kind, what):
     if kind == "code":
         findings.append(Finding("ERROR", where, f"{what} differs between document.xml and appModel.mat"))
+    elif kind == "trailing":
+        findings.append(Finding("ERROR", where, f"{what}: only trailing spaces differ, but App Designer counts "
+                                                "them and shows `*` (mlapp_sync.py aligns them)"))
     elif kind == "whitespace":
-        findings.append(Finding("WARN", where, f"{what}: only blank lines or trailing spaces differ "
-                                               "(effect on App Designer unconfirmed; mlapp_sync.py aligns it)"))
+        findings.append(Finding("WARN", where, f"{what}: only blank lines or indentation differ "
+                                               "(App Designer ignores these; mlapp_sync.py aligns them)"))
 
 
 def compare(code: str, model: ModelCode, stem: str | None = None) -> list:
@@ -488,8 +529,11 @@ def compare(code: str, model: ModelCode, stem: str | None = None) -> list:
     lines = code.split("\n")
     doc_class = class_name_from_code(code)
     if model.class_name != doc_class:
-        findings.append(Finding("ERROR", "ClassName",
-                                f"appModel.mat ClassName={model.class_name!r} but document.xml classdef {doc_class!r}"))
+        # R2022a App Designer generates the class name from the file name, so this alone did not
+        # give `*` (measured); still worth aligning (mlapp_sync.py writes ClassName from classdef)
+        findings.append(Finding("WARN", "ClassName",
+                                f"appModel.mat ClassName={model.class_name!r} but document.xml classdef "
+                                f"{doc_class!r} (App Designer uses the file name; mlapp_sync.py aligns it)"))
     if stem is not None and doc_class is not None and stem != doc_class:
         findings.append(Finding("ERROR", "file name",
                                 f"file name {stem!r} differs from classdef {doc_class!r}"))
@@ -515,13 +559,13 @@ def compare(code: str, model: ModelCode, stem: str | None = None) -> list:
         findings.append(Finding("ERROR", "editable section",
                                 "could not locate the editable section in document.xml (layout not recognised)"))
     elif model.editable is not None:
-        _add(findings, "editable section", classify(normalize_block(region), normalize_block(model.editable)),
+        _add(findings, "editable section", classify(_trim_blank(region), _trim_blank(model.editable)),
              "user properties/helper methods")
     return findings
 
 
 def first_difference(a: list, b: list) -> str:
-    a, b = normalize_block(a) or [], normalize_block(b) or []
+    a, b = _trim_blank(a), _trim_blank(b)
     for i, (x, y) in enumerate(zip(a, b)):
         if x != y:
             return f"line {i + 1}: document={x!r} model={y!r}"

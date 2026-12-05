@@ -96,7 +96,8 @@ class ReadTests(Base):
 
     def test_classify(self):
         self.assertEqual(L.classify(["a", "b"], ["a", "b"]), "same")
-        self.assertEqual(L.classify(["a", "", "b "], ["a", "b"]), "whitespace")
+        self.assertEqual(L.classify(["a", "", "  b"], ["a", "b"]), "whitespace")
+        self.assertEqual(L.classify(["a", "b "], ["a", "b"]), "trailing")
         self.assertEqual(L.classify(["a"], ["b"]), "code")
 
 
@@ -152,6 +153,39 @@ class GuardTests(Base):
         rc, out = run("mlapp_sync.py", work, "--dry-run")
         self.assertEqual(rc, 0, out)
         self.assertIn("source: code.m", out)
+
+    def test_sync_allows_reordered_component_declarations(self):
+        work = self.unpack()
+        code = (work / L.EDIT_COPY).read_text(encoding="utf-8")
+        lines = code.split("\n")
+        s, e, _ = [b for b in L.class_blocks(lines) if b[2] == "properties"][0]
+        wanted = [l.strip() for l in reversed(lines[s + 1:e])]
+        new, moved = L.reorder_component_properties(code, wanted)
+        self.assertGreater(moved, 0)
+        (work / L.EDIT_COPY).write_text(new, encoding="utf-8", newline="\n")
+        rc, out = run("mlapp_sync.py", work, "--dry-run")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("only reordered", out)
+
+    def test_reorder_refuses_different_declarations(self):
+        code = (self.unpack() / L.EDIT_COPY).read_text(encoding="utf-8")
+        with self.assertRaises(ValueError):
+            L.reorder_component_properties(code, ["UIFigure  matlab.ui.Figure", "Extra  matlab.ui.control.Button"])
+
+    def test_sync_refuses_renamed_component_declaration(self):
+        work = self.unpack()
+        self.edit_code(work, "CButton          matlab.ui.control.Button", "XButton          matlab.ui.control.Button")
+        rc, out = run("mlapp_sync.py", work, "--dry-run")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("component properties", out)
+
+    def test_order_only_diagnosis(self):
+        sys.path.insert(0, str(SC))
+        import mlapp_dirty_check as D
+        a = ["classdef x", "properties (Access = public)", "A  t", "B  t", "end", "methods"]
+        self.assertTrue(D.order_only(a, ["classdef x", "properties (Access = public)", "B  t", "A  t", "end", "methods"]))
+        self.assertFalse(D.order_only(a, ["classdef x", "properties (Access = public)", "B  t", "A  t", "end", "x"]))
+        self.assertFalse(D.order_only(a, a))
 
     def test_pack_backs_up_existing_output(self):
         work = self.unpack()

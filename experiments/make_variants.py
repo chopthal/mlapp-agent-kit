@@ -18,10 +18,17 @@ Variants:
   E-sorted / E-reversed / E-stored   = B packed with other entry order / no compression
   N   ClassName in appModel.mat changed to calculator_2 (MATLAB), code untouched
   W   whitespace-only difference: one trailing space added to a callback line in appModel.mat
+  WI  indentation-only difference: two extra leading spaces on that line in appModel.mat
+  WB  blank-line-only difference: a blank line added inside that callback body in appModel.mat
+
+  python make_variants.py [--src calculator.mlapp] [--out _work/exp]
+(--src: e.g. a copy whose component declarations were put in this release's order
+with mlapp_dirty_check.py --reorder-into, so that difference does not mask others)
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import shutil
 import subprocess
@@ -60,6 +67,8 @@ def fresh(name: str) -> Path:
         shutil.rmtree(d)
     (d / "unpacked").mkdir(parents=True)
     sh(SCRIPTS / "mlapp_unpack.py", SRC, d / "unpacked", "--force")
+    # variants edit document.xml / appModel.mat directly on purpose; no code.m
+    (d / "unpacked" / L.EDIT_COPY).unlink()
     return d
 
 
@@ -95,6 +104,12 @@ def pack(d: Path, *flags, out_name="calculator.mlapp"):
 
 
 def main():
+    global SRC, EXP
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--src", type=Path, default=SRC)
+    ap.add_argument("--out", type=Path, default=EXP)
+    a = ap.parse_args()
+    SRC, EXP = a.src.resolve(), a.out.resolve()
     matlab = find_matlab(None)
     EXP.mkdir(parents=True, exist_ok=True)
 
@@ -135,6 +150,14 @@ def main():
                 "S.code.Callbacks(i).Code{1} = [S.code.Callbacks(i).Code{1} ' ']; "
                 "save(" + mq(d / "unpacked" / L.MODEL) + ", '-struct', 'S', '-v7');", matlab)
     pack(d, "--allow-model-only", "--allow-mismatch")
+
+    for name, edit in (("WI", "S.code.Callbacks(i).Code{1} = ['  ' S.code.Callbacks(i).Code{1}];"),
+                       ("WB", "S.code.Callbacks(i).Code = [S.code.Callbacks(i).Code(:); {''}];")):
+        d = fresh(name)
+        matlab_eval("S = load(" + mq(d / "unpacked" / L.MODEL) + "); "
+                    "i = find(strcmp({S.code.Callbacks.Name}, 'dial_equalButtonPushed')); " + edit +
+                    " save(" + mq(d / "unpacked" / L.MODEL) + ", '-struct', 'S', '-v7');", matlab)
+        pack(d, "--allow-model-only", "--allow-mismatch")
 
     print("variants written under", EXP)
 

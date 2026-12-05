@@ -61,6 +61,8 @@ calculator.mlapp의 `startupFcn` 본문에 마커를 넣었다. 마커는 값을
 
 ## 사람 확인 목록 (`_work/human/`)
 
+> 2026-12-05 갱신: 이 목록의 `*` 판정은 `mlapp_dirty_check.py`로 자동 측정했다(`05-dirty-check.md`). 이 파일들은 모두 R2019a 원본에서 나와 선언 순서 때문에 `*`였다. 순서를 고친 기준 파일로 만든 변형의 결과가 05에 있다. App Designer에서 저장한 뒤 남는 코드(H2·H3·H4·H10)는 여전히 사람 확인이 필요하다.
+
 각 폴더의 `calculator.mlapp`(14번은 `redbutton.mlapp`)을 App Designer로 **하나씩** 연다. 클래스 이름이 같으니 다음 파일을 열기 전에 닫는다. 저장은 하지 않는다(H10만 예외).
 
 | ID | 폴더 | 볼 것 |

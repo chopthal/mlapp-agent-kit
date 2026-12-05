@@ -67,6 +67,13 @@ def check_generated(work: Path, code: str, fn_names) -> None:
     new = dict(L.generated_parts(code.split("\n"), fn_names))
     changed = [k for k in old if [l.rstrip() for l in old[k]] != [l.rstrip() for l in new.get(k, [])]]
     changed += [k for k in new if k not in old]
+    if "component properties" in changed and L.same_lines_reordered(old["component properties"],
+                                                                      new.get("component properties", [])):
+        # Only the order of the component-handle declarations changed. Class property order
+        # does not affect behavior, and appModel.mat does not store it: App Designer derives it
+        # from the component tree. Allowed so a release-order mismatch (`*`) can be fixed.
+        changed.remove("component properties")
+        print("NOTE: component property declarations were only reordered (allowed)")
     if changed:
         raise SystemExit("REFUSED: generated code changed (" + "; ".join(changed) + "). App Designer rebuilds it "
                          "from the component model, so the change would show `*` or be lost. Make UI, "
@@ -81,7 +88,9 @@ def build_plan(code: str, model: L.ModelCode) -> dict:
     region = L.editable_region(lines, fn_names)
     if region is None:
         raise SystemExit("cannot locate the editable section; refusing to guess")
-    plan["EditableSectionCode"] = L.normalize_block(region)  # stored without surrounding blank lines
+    # stored without surrounding blank lines; trailing spaces are KEPT: App Designer's
+    # load-time comparison counts them, so dropping them in one copy gives `*` (measured)
+    plan["EditableSectionCode"] = L._trim_blank(region)
     if model.startup is not None:
         body = L.function_body(lines, model.startup[0])
         if body is None:
