@@ -1,42 +1,65 @@
 # mlapp-agent-kit
 
-MATLAB은 떠나기 어렵다.
-수학 모델링이 편하고, 잘 만들어진 툴박스가 많다. 한번 쓰기 시작하면 다른 언어로 옮기기 힘들다.
+An agent skill (and small scripts) for reading and editing **MATLAB App Designer `.mlapp` files** without breaking them — built for people who stay on an older MATLAB release.
 
-문제는 UI다.
-UI를 App Designer로 만들면 `.mlapp` 파일이 생긴다. 이건 사실 압축 파일이라서, 일반 IDE에서는 코드를 열어 볼 수조차 없다.
+[한국어 README](README.ko.md)
 
-에이전트도 마찬가지다.
-압축을 풀면 코드가 두 곳에 들어 있다. 이걸 모르고 한쪽만 고치면 App Designer에서 열 때 `*`가 뜨거나, 저장할 때 고친 내용이 사라진다. 다른 한쪽을 MATLAB 없이 다시 쓰면 아예 열리지 않는다.
-나는 이걸 파악하는 데 토큰을 많이 태웠다. 규칙을 정하고 나서야 줄었다(체감이다. 측정은 아직 없다).
+## Why
 
-MathWorks도 길을 냈다. R2026b부터는 앱을 텍스트로 저장할 수 있고, 에이전트용 도구도 무료로 내놓았다. 다만 그 도구는 내가 쓰는 R2022a에서는 앱을 열지도 못했다.
-버전을 올리면 잘 되던 기능이 깨져서 옛 버전에 머무는 팀이 있다. 구독을 끊고 앱만 남는 팀도 있다. 나도 그렇다.
+A `.mlapp` is a ZIP archive, so an ordinary editor — or a coding agent — cannot even see the code. Unzip it and the code is stored **twice**:
 
-그래서 내가 겪은 시행착오를 스킬로 정리했다.
-읽고 검사하는 건 MATLAB 없이 한다. 고치는 건 옛 버전 MATLAB으로 하되(R2022a에서 확인), 쓸 때마다 MATLAB이 실제로 읽는지 검사한다.
+- `matlab/document.xml` — the code MATLAB runs
+- `appdesigner/appModel.mat` — the code the App Designer editor shows
 
-공식 도구가 아니다. 완벽한 리버스 엔지니어링도 아니다. 반드시 백업하고 써야 한다.
-대신 `*`가 떴을 때 무엇부터 봐야 하는지는 정리해 두었다.
+Change one copy and App Designer shows `*`, or quietly throws your change away on the next save. Rewrite the `.mat` file without MATLAB and the app no longer opens.
 
-## 들어 있는 것
+MathWorks now offers official routes — plain-text apps from R2026b and an agent toolkit — but in our test the toolkit could not even open a `.mlapp` on R2022a. Teams that stay on an older release (because upgrades break things, or the subscription ended and only the apps remain) still need a way.
 
-- `skills/mlapp/SKILL.md`: 에이전트가 읽는 스킬. 구조, 읽기, 고치기, `*` 수습, 하지 말 것, 한계
-- `skills/mlapp/scripts/`: Python 표준 라이브러리 스크립트와 작은 MATLAB 함수 2개
-- `notes/`: 노하우 정리(01), 공개 예제 실험(02), 토큰 측정 방법(03)
-- `experiments/`: 실험 재현용 스크립트. `raw_mat_rewrite.py`는 "MATLAB 없이 쓰면 깨진다"를 보여 주는 **반대 시험 전용**이다
-- `samples.md`: 실험에 쓴 공개 예제의 출처, 커밋, 해시, 라이선스. 파일 자체는 레포에 넣지 않는다
+This kit:
+- **reads and checks without MATLAB** (Python standard library only);
+- **edits with your existing MATLAB** (tested on R2022a): you edit one plain `code.m`, the scripts write both copies, MATLAB writes the `.mat` file, and MATLAB must read the result back before you are done;
+- **refuses** edits it cannot make safely (generated code, new callbacks, older MATLAB than the file, one-sided changes).
 
-## 빠른 사용
+Not an official tool, not a full reverse engineering. Always keep a backup.
+
+## Install
+
+Copy `skills/mlapp/` into your agent's skills folder, e.g. `.claude/skills/mlapp/` in a project or `~/.claude/skills/mlapp/` for all projects (Claude Code). Other agents can be pointed at `skills/mlapp/SKILL.md`.
+
+Requirements: Python 3.8+; for editing, a local MATLAB (found via `--matlab`, `MLAPP_KIT_MATLAB` or `PATH`).
+
+## Use without an agent
 
 ```bash
-python skills/mlapp/scripts/mlapp_check.py App.mlapp --list          # 읽기: 두 곳 일치 검사 (MATLAB 불필요)
-python skills/mlapp/scripts/mlapp_unpack.py App.mlapp work/App       # work/App/code.m 로 코드 읽기
-# 고치기: work/App/matlab/document.xml 수정 후
-python skills/mlapp/scripts/mlapp_sync.py work/App --matlab "<matlab>"
-python skills/mlapp/scripts/mlapp_pack.py work/App App.mlapp
-python skills/mlapp/scripts/mlapp_matlab_check.py App.mlapp --matlab "<matlab>"
-# 마지막: 사람이 App Designer로 열어 `*` 확인 (저장하지 않음)
+S=skills/mlapp/scripts
+python $S/mlapp_check.py App.mlapp --list            # both copies agree? (no MATLAB)
+python $S/mlapp_unpack.py App.mlapp work/App         # read/edit work/App/code.m
+python $S/mlapp_sync.py work/App --matlab "<matlab>" # guards, then write both copies
+python $S/mlapp_pack.py work/App App.mlapp           # repack (old file kept as .bak-<time>)
+python $S/mlapp_matlab_check.py App.mlapp --matlab "<matlab>"
+# finally: open in App Designer, confirm there is no `*`, do not save
 ```
 
-확인한 환경: Windows 11, MATLAB R2022a Update 9, Python 3. 공개 예제는 R2019a·R2023a에서 저장된 파일이다.
+## Does it help an agent?
+
+Same task, fresh headless sessions, 3 runs each (Claude Sonnet 5.5): with the skill the agent spent **~58% less** ($0.15 vs $0.36 per task) and finished **~70% faster** (44 s vs 149 s). On this small sample app the agent also succeeded without the skill; the skill made it cheaper and added guards rather than deciding success. Details: [notes/03-tokens.md](notes/03-tokens.md).
+
+## What was tested
+
+See [notes/02-experiments.md](notes/02-experiments.md) and [notes/04-validation.md](notes/04-validation.md).
+
+- 3 public sample apps (pinned in [samples.md](samples.md)) and 49 private real-world apps, MATLAB R2022a Update 9, Windows 11.
+- Automated tests: `python -m unittest discover -s tests` (MATLAB tests run when `MLAPP_KIT_MATLAB` is set).
+
+## Repository layout
+
+| Path | |
+|---|---|
+| `skills/mlapp/` | the skill: `SKILL.md` + `scripts/` |
+| `tests/` | unit and MATLAB tests (samples downloaded and hash-checked) |
+| `notes/` | know-how (Korean), experiments, validation, token trial |
+| `experiments/` | scripts that reproduce the experiments; `raw_mat_rewrite.py` is a **negative test only** |
+
+## License
+
+MIT. Sample apps are not redistributed; see `samples.md` for their sources and licenses.

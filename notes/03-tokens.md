@@ -1,32 +1,29 @@
-# 03. 토큰 측정 (방법만, 미실시)
+# 03. Token trial: with vs. without the skill
 
-이번 범위에서는 실시하지 않았다. 사람 확인(`*`) 결과가 성공 기준에 들어가므로, H 목록 판정이 끝난 뒤 하는 게 맞다.
+Run 2026-12-05 with `experiments/tokens/run_trials.py`. Raw rows: `C:/mlapp-token-trials/results.jsonl` (not in the repo).
 
-## 과제
+## Setup
 
-"calculator.mlapp의 `=` 버튼 콜백(`dial_equalButtonPushed`)에 입력 검증 한 줄을 추가하라. 예: 화면 값이 비어 있으면 return."
+- Task (Korean prompt, same for every run): "In calculator.mlapp, add one input-validation line to the `=` button callback: if the screen (`screenField`) is empty, return without doing anything. MATLAB R2022a is at <path>. Save the result to the same calculator.mlapp; it must also be fine when opened in App Designer." The prompt does not mention the skill.
+- Each run: a new empty folder containing only `calculator.mlapp` (pinned sample). For "skill", `.claude/skills/mlapp/` was added. Fresh headless session: `claude -p --model claude-sonnet-5-5 --permission-mode acceptEdits`, tools Bash/Read/Edit/Write/Glob/Grep/Skill. Same machine, MATLAB R2022a Update 9.
+- Success criteria, fixed before running:
+  1. both copies changed and agree (`mlapp_check` OK, `dial_equalButtonPushed` differs from the original in both)
+  2. MATLAB load check PASS
+  3. no `*` when opened in App Designer: **a person checks** (`_work/human/20-tok-*`)
+  4. behavior: `=` on an empty screen does not error, and `C 1 + 2 =` shows 3 (`experiments/tokens/eval_behavior.m`)
 
-## 성공 기준 (먼저 고정)
+## Results (measured)
 
-1. `document.xml`과 `appModel.mat` 양쪽에 같은 줄이 들어갔다 (`mlapp_check.py` OK)
-2. MATLAB load 검사 PASS (`mlapp_matlab_check.py`)
-3. App Designer로 열었을 때 `*` 없음 (사람 확인)
-4. 실제 동작: 빈 화면에서 `=`를 눌러도 오류가 없고, `1+2=`는 3 (사람 확인 또는 테스트 스크립트)
+| Condition | Runs | Criteria 1, 2, 4 | Cost (mean) | Time (mean) | Turns (mean) | Output tokens (mean) | Cache-read input (mean) |
+|---|---|---|---|---|---|---|---|
+| without skill | 3 | 3/3 | $0.361 | 149 s | 12.7 | 9,041 | 644,792 |
+| with skill | 3 | 3/3 | $0.153 | 44 s | 6.3 | 2,517 | 219,336 |
 
-## 조건
+Per run: without skill $0.497 / $0.272 / $0.315; with skill $0.155 / $0.160 / $0.144.
 
-- 스킬 없이 3회, 스킬 있이 3회. 같은 모델, 같은 effort
-- 매번 이 프로젝트가 아닌 **빈 폴더**에서 새 세션을 연다. 폴더에는 `calculator.mlapp` 원본 사본만 둔다(스킬 있음 조건에는 `skills/mlapp/`도 넣는다)
-- MATLAB 경로는 두 조건에 똑같이 알려 준다
-- 기록: 세션 총 입력·출력 토큰, 도구 호출 수, 걸린 시간, 성공 기준 1~4 각각의 통과 여부, 실패 원인
+## Reading it honestly
 
-## 결과 표 (빈칸)
-
-| 조건 | 회차 | 입력 토큰 | 출력 토큰 | 도구 호출 | 기준 1 | 기준 2 | 기준 3 | 기준 4 | 비고 |
-|---|---|---|---|---|---|---|---|---|---|
-| 스킬 없음 | 1 | | | | | | | | |
-| 스킬 없음 | 2 | | | | | | | | |
-| 스킬 없음 | 3 | | | | | | | | |
-| 스킬 있음 | 1 | | | | | | | | |
-| 스킬 있음 | 2 | | | | | | | | |
-| 스킬 있음 | 3 | | | | | | | | |
+- With the skill the same task cost **about 58% less**, took **about 70% less time** and needed half the turns. All six runs passed the automatic criteria.
+- **Without the skill the model also succeeded** on this small app. In this trial the skill made the work cheaper and faster; it did not decide success or failure. The task is simple. Real apps with helper methods, newer-release files or one-sided edits are where the guards matter (see `04-validation.md`); no trial has measured that yet.
+- Criterion 3 (`*`) is pending a person; until then neither condition is a full pass.
+- n = 3 per condition, one model, one task. Treat the numbers as an indication, not a benchmark.

@@ -1,16 +1,24 @@
 #!/usr/bin/env python3
-"""Copy code from matlab/document.xml into appModel.mat (through MATLAB).
+"""Apply your edit to BOTH code copies: document.xml and (through MATLAB) appModel.mat.
 
   python mlapp_sync.py work/App [--matlab <matlab exe>] [--dry-run]
 
-Use after editing matlab/document.xml in a folder made by mlapp_unpack.py.
-Python reads document.xml and writes a plan (.mlapp-kit-plan.json); MATLAB
-(mlapp_sync_model.m) applies it with load -> change `code` -> save -struct.
+Edit work/App/code.m (made by mlapp_unpack.py), then run this. It
+  1. checks the edit only touches code App Designer lets you edit:
+     callback bodies, the startup body, the editable section
+     (user properties and helper methods). Generated code (component
+     properties, createComponents, constructor, callback signatures) must not change.
+  2. builds a plan and has MATLAB (mlapp_sync_model.m) load appModel.mat,
+     set ClassName / EditableSectionCode / callback and startup bodies,
+     save -struct, and read it back
+  3. only then writes code.m into matlab/document.xml (CDATA), keeping its line endings
+  4. re-runs the static comparison
 
-What it syncs: ClassName, the editable section, the startup body and the
-body of every callback that already exists in appModel.mat.
-What it cannot do: add/rename/remove callbacks or components. Those live in
-the component model too; do them in App Designer.
+If code.m is unchanged it uses matlab/document.xml as the source instead
+(useful to repair an app whose two copies drifted apart).
+
+It cannot add, rename or delete callbacks or components: those are wired in
+the component model as well. Do that in App Designer, then edit bodies here.
 """
 
 from __future__ import annotations
@@ -27,73 +35,139 @@ from matlab_runner import find_matlab, mq, run_batch  # noqa: E402
 PLAN = ".mlapp-kit-plan.json"
 
 
-def build_plan(work: Path) -> tuple[dict, list]:
-    code = L.code_from_document((work / L.DOC).read_bytes())
-    model = L.model_code_from_mat((work / L.MODEL).read_bytes())
+def read_text(p: Path) -> str:
+    return p.read_text(encoding="utf-8").replace("\r\n", "\n").replace("\r", "\n")
+
+
+def choose_source(work: Path) -> tuple[str, str]:
+    """Return (code, origin). Refuse if code.m and document.xml were both edited differently."""
+    doc_code = L.code_from_document((work / L.DOC).read_bytes())
+    edit = work / L.EDIT_COPY
+    if not edit.is_file():
+        return doc_code, "document.xml"
+    edit_code = read_text(edit)
+    if edit_code == doc_code:
+        return doc_code, "document.xml"
+    base = work / L.BASELINE_CODE
+    base_code = read_text(base) if base.is_file() else None
+    if edit_code == base_code:  # code.m untouched, document.xml edited directly
+        return doc_code, "document.xml"
+    if base_code is not None and doc_code != base_code:
+        raise SystemExit("REFUSED: both code.m and matlab/document.xml were edited and they differ. "
+                         "Keep one: put the final code in code.m (or delete code.m to use document.xml).")
+    return edit_code, "code.m"
+
+
+def check_generated(work: Path, code: str, fn_names) -> None:
+    base = work / L.BASELINE_CODE
+    if not base.is_file():
+        print("WARN: no baseline (.mlapp-kit.orig.m); generated-code guard skipped")
+        return
+    old = dict(L.generated_parts(read_text(base).split("\n"), fn_names))
+    new = dict(L.generated_parts(code.split("\n"), fn_names))
+    changed = [k for k in old if [l.rstrip() for l in old[k]] != [l.rstrip() for l in new.get(k, [])]]
+    changed += [k for k in new if k not in old]
+    if changed:
+        raise SystemExit("REFUSED: generated code changed (" + "; ".join(changed) + "). App Designer rebuilds it "
+                         "from the component model, so the change would show `*` or be lost. Make UI, "
+                         "component and callback-name changes in App Designer; edit only bodies, "
+                         "user properties and helper methods here.")
+
+
+def build_plan(code: str, model: L.ModelCode) -> dict:
     lines = code.split("\n")
-    notes = []
+    fn_names = L.model_function_names(model)
     plan = {"ClassName": L.class_name_from_code(code), "Callbacks": {}}
-    region = L.editable_region(lines)
+    region = L.editable_region(lines, fn_names)
     if region is None:
-        raise SystemExit("cannot locate the editable section in document.xml; refusing to guess")
-    # App Designer keeps the editable block without surrounding blank lines
-    plan["EditableSectionCode"] = L.normalize_block(region)
+        raise SystemExit("cannot locate the editable section; refusing to guess")
+    plan["EditableSectionCode"] = L.normalize_block(region)  # stored without surrounding blank lines
     if model.startup is not None:
         body = L.function_body(lines, model.startup[0])
         if body is None:
-            raise SystemExit(f"{model.startup[0]} not found in document.xml")
+            raise SystemExit(f"{model.startup[0]} not found in the code")
         plan["Startup"] = body
     for name in model.callbacks:
         body = L.function_body(lines, name)
         if body is None:
-            raise SystemExit(f"callback {name} is in appModel.mat but not in document.xml "
+            raise SystemExit(f"callback {name} is in appModel.mat but not in the code "
                              "(renamed or deleted?) - do that in App Designer")
-        bad = [l for l in body if l.strip().startswith("function ")]
-        if bad:
-            raise SystemExit(f"callback {name}: nested 'function' line in body: {bad[0].strip()}")
+        if L.first_code_line(body).startswith("function "):
+            raise SystemExit(f"callback {name}: body starts with a 'function' line")
         plan["Callbacks"][name] = body
-    # functions in the callbacks block that the model does not know
-    try:
-        a = next(i for i, l in enumerate(lines) if l.strip() == L.CALLBACK_MARKER)
-        b = next(i for i, l in enumerate(lines) if l.strip() == L.COMPONENT_INIT_MARKER)
-        import re
-        for l in lines[a:b]:
-            m = re.match(r"^\s*function\s+(?:\[[^\]]*\]\s*=\s*|\w+\s*=\s*)?(\w+)\s*\(", l)
-            if m and m.group(1) not in model.callbacks and (not model.startup or m.group(1) != model.startup[0]):
-                notes.append(f"WARN: {m.group(1)} is in the callbacks block of document.xml but not in "
-                             "appModel.mat; App Designer will not know it. Add callbacks in App Designer.")
-    except StopIteration:
-        pass
-    return plan, notes
+    for b in L.callback_blocks(lines, fn_names):
+        for _, n in L.method_level_functions(lines, b):
+            if n not in fn_names:
+                raise SystemExit(f"REFUSED: function {n} sits in the callbacks block but App Designer does not "
+                                 "know it as a callback; it would be dropped on the next save. Put helper "
+                                 "functions in the editable section (a separate methods block), or add the "
+                                 "callback in App Designer.")
+    return plan
+
+
+def write_document(work: Path, code: str) -> None:
+    p = work / L.DOC
+    xml = p.read_bytes()
+    m = L._CDATA_RE.search(xml)
+    eol = "\r\n" if m and b"\r\n" in m.group(1) else "\n"
+    p.write_bytes(L.replace_document_code(xml, code.replace("\n", eol)))
 
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("work_dir", type=Path)
     ap.add_argument("--matlab")
-    ap.add_argument("--dry-run", action="store_true", help="write the plan, do not start MATLAB")
+    ap.add_argument("--dry-run", action="store_true", help="run the checks and write the plan only")
+    ap.add_argument("--assets-dir", type=Path,
+                    help="folder with the app's icons/images (default: folder of the unpacked .mlapp)")
     args = ap.parse_args(argv)
     work = args.work_dir
-    plan, notes = build_plan(work)
-    for n in notes:
-        print(n)
+    if not (work / L.DOC).is_file():
+        raise SystemExit(f"{work} is not a folder made by mlapp_unpack.py")
+
+    code, origin = choose_source(work)
+    model = L.model_code_from_mat((work / L.MODEL).read_bytes())
+    plan = build_plan(code, model)
+    check_generated(work, code, L.model_function_names(model))
+    print(f"source: {origin}; plan: {len(plan['Callbacks'])} callbacks"
+          f"{', startup' if 'Startup' in plan else ''}, editable section {len(plan['EditableSectionCode'])} lines")
+    if args.dry_run:
+        (work / PLAN).write_text(json.dumps(plan, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+        print(f"dry run: plan written to {work / PLAN}; nothing else changed")
+        return 0
+
+    matlab = find_matlab(args.matlab)
     plan_path = work / PLAN
     plan_path.write_text(json.dumps(plan, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
-    print(f"plan: {plan_path} ({len(plan['Callbacks'])} callbacks)")
-    if args.dry_run:
-        return 0
-    rc, out = run_batch(find_matlab(args.matlab), f"mlapp_sync_model({mq(work)}, {mq(plan_path)});")
-    print(out.strip())
+    assets = args.assets_dir
+    if assets is None:
+        state = work / L.STATE_FILE
+        src = json.loads(state.read_text(encoding="utf-8")).get("source") if state.is_file() else None
+        assets = Path(src).parent if src else work
+    rc, out = run_batch(matlab, f"mlapp_sync_model({mq(work)}, {mq(plan_path)}, {mq(assets)});")
     plan_path.unlink(missing_ok=True)
+    print(out.strip())
+    saved = L.saved_release({n: (work / n).read_bytes() for n in
+                             ("metadata/mwcorePropertiesReleaseInfo.xml", "metadata/mwcoreProperties.xml")
+                             if (work / n).is_file()})
+    running = next((l.split("=", 1)[1].strip() for l in out.splitlines() if l.startswith("MATLAB_RELEASE=")), None)
+    if saved and running and running < saved:
+        print(f"NOTE: the app was saved by {saved}, this MATLAB is {running}. It loaded without warnings, "
+              "but prefer the same or a newer release; ask a person to check the app in App Designer.")
     if rc != 0 or "MLAPP_KIT_SYNC_OK" not in out:
-        print("SYNC: FAIL")
+        print("SYNC: FAIL (nothing changed)")
         return 1
-    code = L.code_from_document((work / L.DOC).read_bytes())
+    # document.xml only after MATLAB succeeded, so a failure never leaves one side edited
+    if origin == "code.m":
+        write_document(work, code)
+        print("document.xml: updated from code.m")
     model = L.model_code_from_mat((work / L.MODEL).read_bytes())
-    errors = [f for f in L.compare(code, model) if f.level == "ERROR"]
+    final = L.code_from_document((work / L.DOC).read_bytes())
+    (work / L.EDIT_COPY).write_text(final, encoding="utf-8", newline="\n")
+    errors = [f for f in L.compare(final, model) if f.level == "ERROR"]
     for f in errors:
         print(f"{f.level}: {f.where}: {f.message}")
-    print("SYNC: OK" if not errors else "SYNC: wrote appModel.mat but copies still differ")
+    print("SYNC: OK" if not errors else "SYNC: wrote appModel.mat but the copies still differ")
     return 0 if not errors else 1
 
 

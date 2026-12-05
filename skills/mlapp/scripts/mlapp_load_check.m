@@ -1,42 +1,53 @@
-function ok = mlapp_load_check(mlappPath)
+function ok = mlapp_load_check(mlappPath, assetsDir)
 %MLAPP_LOAD_CHECK  Ask MATLAB itself whether a .mlapp can be read.
 %   ok = mlapp_load_check('C:/path/App.mlapp')
+%   ok = mlapp_load_check('C:/out/App.mlapp', 'C:/app/folder/with/icons')
 %
+%   Runs from ASSETSDIR (default: the folder of the .mlapp) so the app's
+%   icons and images are found.
 %   1. App Designer's own file reader (when this release has it) reads the
 %      class code and the design data.
-%   2. appdesigner/appModel.mat is loaded with plain LOAD; any warning fails.
-%   3. The expected variables (components, code, appData) must be present.
+%   2. appdesigner/appModel.mat is loaded; any warning fails, except a
+%      missing image file (reported as a note, see mlapp_model_load.m).
+%   3. The expected variables (components, code, appData) must be present and
+%      code.ClassName must equal the file name.
 %   Prints MLAPP_KIT_LOAD_OK on success. Read only: nothing is written
-%   except a temporary copy of appModel.mat that is deleted afterwards.
+%   except a temporary unzip that is deleted afterwards.
 
 ok = false;
-mlappPath = char(mlappPath);
+mlappPath = char(java.io.File(char(mlappPath)).getAbsolutePath());
 assert(isfile(mlappPath), 'mlapp_load_check:missing', 'File not found: %s', mlappPath);
+if nargin < 2 || isempty(assetsDir), assetsDir = fileparts(mlappPath); end
 fprintf('MATLAB %s\n', version);
 
 % 1. product reader (internal API; present in R2022a, may move in other releases)
 readerName = 'appdesigner.internal.serialization.FileReader';
 if exist(readerName, 'class') == 8
-    r = feval(readerName, mlappPath);
-    codeText = r.readMATLABCodeText();
-    data = r.readAppDesignerData();
+    here = pwd;
+    cd(char(assetsDir));
+    try
+        r = feval(readerName, mlappPath);
+        codeText = r.readMATLABCodeText();
+        evalc('data = r.readAppDesignerData();');  % its load warnings are judged in step 2
+        cd(here);
+    catch err
+        cd(here);
+        rethrow(err);
+    end
     fprintf('product reader: code %d chars, design data fields: %s\n', ...
         strlength(string(codeText)), strjoin(fieldnames(data)', ', '));
 else
     fprintf('product reader: not available in this release (skipped)\n');
 end
 
-% 2. plain load of appModel.mat with warnings treated as failures
+% 2. load appModel.mat, warnings are failures
 tmp = tempname;
 mkdir(tmp);
 cleanup = onCleanup(@() rmdir(tmp, 's'));
 files = unzip(mlappPath, tmp);
 mat = fullfile(tmp, 'appdesigner', 'appModel.mat');
 assert(isfile(mat), 'mlapp_load_check:noModel', 'No appdesigner/appModel.mat in %s (%d entries)', mlappPath, numel(files));
-lastwarn('');
-S = load(mat);
-[w, wid] = lastwarn;
-assert(isempty(w), 'mlapp_load_check:warning', 'load warning (%s): %s', wid, w);
+S = mlapp_model_load(mat, assetsDir);
 
 % 3. expected content
 need = {'components', 'code', 'appData'};

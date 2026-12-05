@@ -23,10 +23,13 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("mlapp", type=Path)
     ap.add_argument("--matlab")
+    ap.add_argument("--assets-dir", type=Path,
+                    help="folder with the app's icons/images (default: the .mlapp's folder)")
     args = ap.parse_args(argv)
     if not args.mlapp.is_file():
         raise SystemExit(f"not found: {args.mlapp}")
-    code, out = run_batch(find_matlab(args.matlab), f"mlapp_load_check({mq(args.mlapp)});")
+    assets = args.assets_dir or args.mlapp.resolve().parent
+    code, out = run_batch(find_matlab(args.matlab), f"mlapp_load_check({mq(args.mlapp)}, {mq(assets)});")
     print(out.strip())
     if code == 0 and "MLAPP_KIT_LOAD_OK" in out:
         print("MATLAB LOAD: PASS")

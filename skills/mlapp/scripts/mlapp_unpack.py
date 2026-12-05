@@ -6,10 +6,12 @@
 Writes:
   work/App/...                 every ZIP entry, unchanged
   work/App/.mlapp-kit.json     entry order + hashes of both code copies (used by mlapp_pack.py)
-  work/App/code.m              read-only convenience copy of the class code (never packed)
+  work/App/code.m              the class code as plain text: read it, and edit THIS file
+  work/App/.mlapp-kit.orig.m   untouched copy of the code (baseline for the guards)
 
-Reading only? `code.m` is all you need. Editing? edit matlab/document.xml AND
-appdesigner/appModel.mat (the latter through MATLAB), then mlapp_pack.py.
+Reading only? `code.m` is all you need. Editing? change code.m, then
+mlapp_sync.py (writes document.xml and, through MATLAB, appModel.mat), then mlapp_pack.py.
+Nothing here is packed except the original ZIP entries.
 """
 
 from __future__ import annotations
@@ -50,13 +52,15 @@ def unpack(src: Path, out: Path, force: bool = False) -> dict:
             raise SystemExit(f"{src} has no {required}; not an App Designer .mlapp?")
     code = L.code_from_document((out / L.DOC).read_bytes())
     (out / READ_COPY).write_text(code, encoding="utf-8", newline="\n")
+    (out / L.BASELINE_CODE).write_text(code, encoding="utf-8", newline="\n")
     state = {
         "source": str(src.resolve()),
         "source_stem": src.stem,
         "source_sha256": L.sha256_file(src),
         "entries": entries,
         "sha256": {L.DOC: L.sha256_file(out / L.DOC), L.MODEL: L.sha256_file(out / L.MODEL)},
-        "never_pack": [L.STATE_FILE, READ_COPY],
+        "code_sha256": L.sha256_bytes(code.encode("utf-8")),
+        "never_pack": [L.STATE_FILE, READ_COPY, L.BASELINE_CODE],
     }
     (out / L.STATE_FILE).write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
     return state

@@ -11,8 +11,8 @@ Guards (refuses to write unless overridden):
   3. an existing output file is copied to <out>.bak-<timestamp> first
 
 Packs exactly the entries recorded at unpack time, in the original order,
-DEFLATE-compressed. code.m and .mlapp-kit.json are never packed.
-Edits to code.m are ignored on purpose: edit matlab/document.xml.
+DEFLATE-compressed. code.m and the .mlapp-kit.* files are never packed.
+Refuses if code.m holds edits that mlapp_sync.py has not applied yet.
 """
 
 from __future__ import annotations
@@ -87,6 +87,10 @@ def main(argv=None) -> int:
         print(m)
 
     code = L.code_from_document((work / L.DOC).read_bytes())
+    edit = work / L.EDIT_COPY
+    if edit.is_file() and edit.read_text(encoding="utf-8").replace("\r\n", "\n") != code:
+        raise SystemExit("REFUSED: code.m has edits that are not in the app yet. Run mlapp_sync.py first "
+                         "(or delete code.m to discard them).")
     model = L.model_code_from_mat((work / L.MODEL).read_bytes())
     findings = L.compare(code, model, args.out_mlapp.stem)
     errors = [f for f in findings if f.level == "ERROR"]

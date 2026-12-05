@@ -26,6 +26,8 @@ from pathlib import Path
 DOC = "matlab/document.xml"
 MODEL = "appdesigner/appModel.mat"
 STATE_FILE = ".mlapp-kit.json"  # written by unpack, never packed
+BASELINE_CODE = ".mlapp-kit.orig.m"  # code as unpacked, never packed
+EDIT_COPY = "code.m"  # the file people and agents edit, never packed
 
 CALLBACK_MARKER = "% Callbacks that handle component events"
 COMPONENT_PROPS_MARKER = "% Properties that correspond to app components"
@@ -153,8 +155,9 @@ class MatReader:
         elems = self._elements(buf)
         _, flags_raw = next(elems)
         mx_class = struct.unpack_from("<I", flags_raw, 0)[0] & 0xFF
-        if mx_class == MX_OPAQUE:
-            return MatNode(mx_class=mx_class, dims=(), value=bytes(buf))
+        if mx_class == MX_OPAQUE:  # flags, name, "MCOS", class name, data
+            _, name_raw = next(elems)
+            return MatNode(mx_class=mx_class, dims=(), name=name_raw.decode("latin-1"), value=bytes(buf))
         dt, dims_raw = next(elems)
         dims = tuple(self._numbers(dt, dims_raw))
         _, name_raw = next(elems)
@@ -243,6 +246,13 @@ class ModelCode:
     top_level: list
 
 
+def model_function_names(model) -> set:
+    names = set(model.callbacks)
+    if model.startup and model.startup[0]:
+        names.add(model.startup[0])
+    return names
+
+
 def model_code_from_mat(mat_bytes: bytes) -> ModelCode:
     variables = MatReader(mat_bytes).variables()
     code = variables.get("code")
@@ -307,43 +317,121 @@ def class_name_from_code(code: str) -> str | None:
     return m.group(1) if m else None
 
 
-def editable_region(lines: list):
+_BLOCK_KW = ("properties", "methods", "events", "enumeration")
+_FUNC_NAME = re.compile(r"^\s*function\s+(?:\[[^\]]*\]\s*=\s*|\w+\s*=\s*)?(\w+)\s*(?:\(|$)")
+
+
+def class_blocks(lines: list) -> list:
+    """Top-level properties/methods blocks of the classdef: list of (start, end, keyword)."""
+    try:
+        c = next(i for i, l in enumerate(lines) if l.lstrip().startswith("classdef"))
+    except StopIteration:
+        return []
+    member_ind = None
+    blocks = []
+    i = c + 1
+    while i < len(lines):
+        s = lines[i].strip()
+        kw = s.split("(", 1)[0].split()[0] if s else ""
+        if kw in _BLOCK_KW and (member_ind is None or _indent(lines[i]) == member_ind):
+            member_ind = _indent(lines[i])
+            j = next((k for k in range(i + 1, len(lines))
+                      if _is_end(lines[k]) and _indent(lines[k]) == member_ind), None)
+            if j is None:
+                break
+            blocks.append((i, j, kw))
+            i = j + 1
+            continue
+        i += 1
+    return blocks
+
+
+def editable_region(lines: list, callback_names=()):
     """Lines App Designer treats as user-editable outside callbacks.
 
-    Layout of generated code (all releases seen so far):
-        % Properties that correspond to app components
-        properties (Access = public) ... end      <- generated
+    Generated layout (seen in R2019a-R2023a files):
+        properties (Access = public) ... end       <- component handles (generated)
         <editable: user properties / helper methods>
-        % Callbacks that handle component events  <- (absent if no callbacks)
-        % Component initialization                <- generated
+        methods ... startupFcn / callbacks ... end  <- callbacks (bodies only in the model)
+        methods ... createComponents ... end        <- generated
+        methods (Access = public) ... constructor   <- generated
+    Found by code structure, not by the marker comments (some files lack them).
     """
-    try:
-        p = next(i for i, l in enumerate(lines) if l.strip() == COMPONENT_PROPS_MARKER)
-    except StopIteration:
+    blocks = class_blocks(lines)
+    if not blocks:
         return None
-    ind = None
-    start = None
-    for i in range(p + 1, len(lines)):
-        s = lines[i].strip()
-        if ind is None and s.startswith("properties"):
-            ind = _indent(lines[i])
-            continue
-        if ind is not None and _is_end(lines[i]) and _indent(lines[i]) == ind:
-            start = i + 1
-            break
-    if start is None:
+    cls = class_name_from_code("\n".join(lines))
+    generated_fns = {"createComponents", "startupFcn", "delete", cls, *callback_names}
+    props = [b for b in blocks if b[2] == "properties"]
+    if not props:
         return None
+    start = props[0][1] + 1  # after the component-handle properties block
     stop = None
-    for marker in (CALLBACK_MARKER, COMPONENT_INIT_MARKER):
-        for i in range(start, len(lines)):
-            if lines[i].strip() == marker:
-                stop = i
-                break
-        if stop is not None:
+    for b in blocks:
+        if b[0] < start or b[2] != "methods":
+            continue
+        names = {m.group(1) for l in lines[b[0]:b[1]] if (m := _FUNC_NAME.match(l))
+                 and _indent(l) > _indent(lines[b[0]])}
+        if names & generated_fns:
+            stop = b[0]
             break
     if stop is None:
         return None
+    markers = {CALLBACK_MARKER, COMPONENT_INIT_MARKER, "% App creation and deletion"}
+    while stop > start and (not lines[stop - 1].strip() or lines[stop - 1].strip() in markers):
+        stop -= 1
     return lines[start:stop]
+
+
+def method_level_functions(lines: list, block) -> list:
+    """(line index, name) of functions directly inside a methods block (not nested ones)."""
+    start, end, _ = block
+    out = []
+    level = None
+    for i in range(start + 1, end):
+        m = _FUNC_NAME.match(lines[i])
+        if m:
+            if level is None:
+                level = _indent(lines[i])
+            if _indent(lines[i]) == level:
+                out.append((i, m.group(1)))
+    return out
+
+
+def callback_blocks(lines: list, fn_names) -> list:
+    return [b for b in class_blocks(lines) if b[2] == "methods"
+            and {n for _, n in method_level_functions(lines, b)} & set(fn_names)]
+
+
+def generated_parts(lines: list, fn_names) -> list:
+    """Code App Designer regenerates from the component model. Editing it by hand
+    cannot be reflected in appModel.mat, so it must stay byte-for-byte the same:
+    the component-handle properties block, createComponents, constructor/delete,
+    and the function header lines of callbacks."""
+    blocks = class_blocks(lines)
+    parts = []
+    props = [b for b in blocks if b[2] == "properties"]
+    if props:
+        parts.append(("component properties", lines[props[0][0]:props[0][1] + 1]))
+    cls = class_name_from_code("\n".join(lines))
+    for b in blocks:
+        if b[2] != "methods":
+            continue
+        names = {n for _, n in method_level_functions(lines, b)}
+        if names & {"createComponents", cls, "delete"}:
+            parts.append((f"generated methods ({', '.join(sorted(names))})", lines[b[0]:b[1] + 1]))
+    for b in callback_blocks(lines, fn_names):
+        parts.append(("callback signatures", [lines[i] for i, _ in method_level_functions(lines, b)]))
+    return parts
+
+
+def first_code_line(lines) -> str:
+    """First non-blank line, stripped. A body must not START with a function line
+    (nested functions further down are legal MATLAB)."""
+    for l in lines or []:
+        if l.strip():
+            return l.strip()
+    return ""
 
 
 def _trim_blank(lines) -> list:
@@ -378,6 +466,23 @@ class Finding:
     message: str
 
 
+def classify(doc_lines, model_lines) -> str:
+    """'same' | 'whitespace' (only blank lines / trailing spaces differ) | 'code'."""
+    if list(doc_lines or []) == list(model_lines or []):
+        return "same"
+    def squeeze(x):
+        return [l.rstrip() for l in (x or []) if l.strip()]
+    return "whitespace" if squeeze(doc_lines) == squeeze(model_lines) else "code"
+
+
+def _add(findings, where, kind, what):
+    if kind == "code":
+        findings.append(Finding("ERROR", where, f"{what} differs between document.xml and appModel.mat"))
+    elif kind == "whitespace":
+        findings.append(Finding("WARN", where, f"{what}: only blank lines or trailing spaces differ "
+                                               "(effect on App Designer unconfirmed; mlapp_sync.py aligns it)"))
+
+
 def compare(code: str, model: ModelCode, stem: str | None = None) -> list:
     findings = []
     lines = code.split("\n")
@@ -394,27 +499,24 @@ def compare(code: str, model: ModelCode, stem: str | None = None) -> list:
             findings.append(Finding("ERROR", f"callback {name}",
                                     "present in appModel.mat but no function in document.xml"))
             continue
-        if normalize_block(body) != normalize_block(mlines):
-            findings.append(Finding("ERROR", f"callback {name}", "body differs between document.xml and appModel.mat"))
-        elif _trim_blank(body) != _trim_blank(mlines):
-            findings.append(Finding("WARN", f"callback {name}",
-                                    "only trailing whitespace differs (effect on App Designer unconfirmed)"))
-        if any(l.strip().startswith("function ") for l in (mlines or [])):
+        _add(findings, f"callback {name}", classify(body, mlines), "body")
+        if first_code_line(mlines).startswith("function "):
             findings.append(Finding("ERROR", f"callback {name}",
-                                    "appModel.mat body contains a 'function' line (store the body only)"))
+                                    "appModel.mat body starts with a 'function' line (store the body only)"))
     if model.startup is not None:
         sname, slines = model.startup
         body = function_body(lines, sname or "startupFcn")
         if body is None:
             findings.append(Finding("ERROR", "startup", f"{sname} missing from document.xml"))
-        elif normalize_block(body) != normalize_block(slines):
-            findings.append(Finding("ERROR", "startup", "startup body differs between document.xml and appModel.mat"))
-    region = editable_region(lines)
+        else:
+            _add(findings, "startup", classify(body, slines), "body")
+    region = editable_region(lines, model_function_names(model))
     if region is None:
-        findings.append(Finding("WARN", "editable section", "could not locate editable section in document.xml (layout not recognised)"))
-    elif model.editable is not None and normalize_block(region) != normalize_block(model.editable):
         findings.append(Finding("ERROR", "editable section",
-                                "user properties/helper methods differ between document.xml and appModel.mat"))
+                                "could not locate the editable section in document.xml (layout not recognised)"))
+    elif model.editable is not None:
+        _add(findings, "editable section", classify(normalize_block(region), normalize_block(model.editable)),
+             "user properties/helper methods")
     return findings
 
 

@@ -68,13 +68,13 @@ def main(argv=None) -> int:
     lines = code.split("\n")
     for f in findings:
         extra = ""
-        if f.where.startswith("callback ") and "differs" in f.message:
+        if f.where.startswith("callback ") and f.level == "ERROR" and "differs" in f.message:
             name = f.where.split(" ", 1)[1]
             extra = " | " + L.first_difference(L.function_body(lines, name), model.callbacks[name])
-        elif f.where == "startup" and "differs" in f.message:
+        elif f.where == "startup" and f.level == "ERROR" and "differs" in f.message:
             extra = " | " + L.first_difference(L.function_body(lines, model.startup[0]), model.startup[1])
-        elif f.where == "editable section" and "differ" in f.message:
-            extra = " | " + L.first_difference(L.editable_region(lines), model.editable)
+        elif f.where == "editable section" and f.level == "ERROR" and "differs" in f.message:
+            extra = " | " + L.first_difference(L.editable_region(lines, L.model_function_names(model)), model.editable)
         print(f"{f.level}: {f.where}: {f.message}{extra}")
     errors = [f for f in findings if f.level == "ERROR"]
     if errors:

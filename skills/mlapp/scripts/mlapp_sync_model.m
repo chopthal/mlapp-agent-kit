@@ -1,6 +1,9 @@
-function mlapp_sync_model(workDir, planJson)
+function mlapp_sync_model(workDir, planJson, assetsDir)
 %MLAPP_SYNC_MODEL  Write code pieces into appModel.mat through MATLAB.
-%   mlapp_sync_model('work/App', 'work/App/.mlapp-kit-plan.json')
+%   mlapp_sync_model('work/App', 'work/App/.mlapp-kit-plan.json', 'folder/of/App.mlapp')
+%
+%   ASSETSDIR is where the app's icons/images live (the folder of the source
+%   .mlapp); loading from there avoids missing-image warnings.
 %
 %   The plan is made by mlapp_sync.py from matlab/document.xml. Only the
 %   `code` struct is changed (ClassName, EditableSectionCode, existing
@@ -8,14 +11,14 @@ function mlapp_sync_model(workDir, planJson)
 %   are written back exactly as LOAD returned them (SAVE -STRUCT).
 %   Cell orientation (Nx1 vs 1xN) follows what the file already uses.
 
-workDir = char(workDir);
+workDir = char(java.io.File(char(workDir)).getAbsolutePath());
 matPath = fullfile(workDir, 'appdesigner', 'appModel.mat');
 assert(isfile(matPath), 'mlapp_sync_model:noModel', 'Missing %s', matPath);
 plan = jsondecode(fileread(char(planJson)));
 
-lastwarn('');
-S = load(matPath);
-assert(isempty(lastwarn), 'mlapp_sync_model:loadWarning', 'load warning: %s', lastwarn);
+if nargin < 3, assetsDir = ''; end
+fprintf('MATLAB_RELEASE=R%s\n', version('-release'));
+S = mlapp_model_load(matPath, assetsDir);
 code = S.code;
 % this file's cell orientation: R2019a-era files store Nx1, newer ones 1xN
 asRow = isfield(code, 'EditableSectionCode') && size(code.EditableSectionCode, 1) == 1 ...
@@ -49,9 +52,7 @@ S.code = code;
 save(matPath, '-struct', 'S', '-v7');
 
 % read back what we wrote
-lastwarn('');
-S2 = load(matPath);
-assert(isempty(lastwarn), 'mlapp_sync_model:reloadWarning', 'reload warning: %s', lastwarn);
+S2 = mlapp_model_load(matPath, assetsDir);
 assert(isequal(S2.code, code), 'mlapp_sync_model:roundTrip', 'code struct changed on reload');
 fprintf('MLAPP_KIT_SYNC_OK ClassName=%s callbacks=%d\n', code.ClassName, nSet);
 end
