@@ -2,8 +2,6 @@
 
 An agent skill (and small scripts) for reading and editing **MATLAB App Designer `.mlapp` files** without breaking them — built for people who stay on an older MATLAB release.
 
-[한국어 README](README.ko.md)
-
 ## Why
 
 A `.mlapp` is a ZIP archive, so an ordinary editor — or a coding agent — cannot even see the code. Unzip it and the code is stored **twice**:
