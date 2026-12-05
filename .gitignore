@@ -1,0 +1,5 @@
+_samples/
+_vendor/
+_work/
+__pycache__/
+*.pyc
